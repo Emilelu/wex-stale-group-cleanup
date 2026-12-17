@@ -24,9 +24,9 @@
 | 微X 账号 wxid | `<WXID_MAIN>` | `<WXID_DUAL>` |
 | 清理前群数 / 行数 | 2,103 群 / 24,045 行 | 2,225 群 / 25,760 行 |
 | 清理前 DB 大小 | 2,879,488 B | 3,092,480 B |
-| 清理后群数 / 行数 | 435 群 / 6,166 行 | 496 群 / 7,062 行 |
+| 清理后群数 / 行数 | 435 群 / 6,173 行（含 7 行 notif_ 保留） | 496 群 / 7,069 行（含 7 行 notif_ 保留） |
 | 清理后 DB 大小 | 786,432 B | 892,928 B |
-| 删除行数 | 17,879 | 18,698 |
+| 删除行数 | 17,872 | 18,691 |
 
 保留的全局开关（清理前后不变）：`disable_wechat_ads_enable=false`、`wakelock_enable=true`。
 
@@ -90,13 +90,15 @@ cd /tmp/wexclean
 adb -s <SERIAL> shell "su -c 'cp /data/user/<U>/com.tencent.mm/databases/FKZ_WX_DATA /data/local/tmp/cur.db; cp /data/user/<U>/com.tencent.mm/databases/FKZ_WX_ChatroomMsg /data/local/tmp/cm.db; cp /data/user/<U>/com.tencent.mm/databases/FKZ_WX_BLACKLIST /data/local/tmp/bl.db; chmod 666 /data/local/tmp/cur.db /data/local/tmp/cm.db /data/local/tmp/bl.db'"
 for f in cur.db cm.db bl.db; do adb -s <SERIAL> pull /data/local/tmp/$f $f; done
 # 账号目录：取最近修改的 MicroMsg/<32hex>
-ACCT=$(adb -s <SERIAL> shell "su -c 'ls -td /data/user/<U>/com.tencent.mm/MicroMsg/*/ | head -1'" | tr -d '\r\n')
+ACCT=$(adb -s <SERIAL> shell "su -c 'ls -td /data/user/<U>/com.tencent.mm/MicroMsg/*/'" | tr -d '\r' | grep -E '/[0-9a-f]{32}/$' | head -1)
 adb -s <SERIAL> shell "su -c 'base64 '$ACCT'HashInfo.db'" | tr -d '\r\n' | base64 -d > hash.db
 adb -s <SERIAL> shell "su -c 'base64 '$ACCT'FinderClub_01.db'" | tr -d '\r\n' | base64 -d > club.db
 adb -s <SERIAL> shell "su -c 'rm -f /data/local/tmp/cur.db /data/local/tmp/cm.db /data/local/tmp/bl.db'"
 ```
 
 > 用 `base64` 而非直接 `adb shell cat` 是为了避免 Windows/PTY 把二进制里的 `0x0A` 转成 CRLF 破坏数据库。
+> 注意：`MicroMsg/` 下可能有 `last_avatar_dir/` 等非账号目录，**必须过滤 32 位十六进制目录**；上面用 `grep -E '/[0-9a-f]{32}/$'` 过滤。
+> 另外 `FKZ_WX_DATA` 可能带 `-journal`（SQLite rollback journal）：只拷主库可能拿到未回放状态。最稳妥是先停微信再拷库；或把主库和 `-journal` 一起拷到主机，用 sqlite3 打开一次让 SQLite 自动回放后再分析。
 
 ### 4.3 在主机上执行清理脚本
 
@@ -155,7 +157,9 @@ def main():
     del_ids = []
     for rid, tag in rows:
         m = re.match(r'^([^_]+@chatroom)_', tag)
-        if not m or m.group(1) not in keep:
+        if not m:          # 例如 notif_<群>@chatroom_* 通知设置，不匹配就跳过
+            continue
+        if m.group(1) not in keep:
             del_ids.append((rid,))
     before = cur.execute("select count(*) from DATA").fetchone()[0]
     cur.executemany("delete from DATA where _ID=?", del_ids)
@@ -251,7 +255,18 @@ adb -s <SERIAL> shell "su -c 'cat /data/local/tmp/_restore.db > /data/user/0/com
 
 - 保留集来源大小：主号 `HashInfo` 523 群、`FinderClub` 369、`ChatroomMsg` 471、黑名单 19；并集与配置的交集 = 435 群。
 - 双开：`HashInfo` 514、`FinderClub` 387、`ChatroomMsg` 474；交集 = 496 群。
-- 清理命令结果：
-  - 主号：`deleted_rows=17879 rows 24045->6166 groups_now=435 size=786432`，`integrity=ok`。
-  - 双开：`deleted_rows=18698 rows 25760->7062 groups_now=496 size=892928`，`integrity=ok`。
+- 清理命令结果（跳过 `notif_` 非匹配行）：
+  - 主号：`deleted_rows=17872 rows 24045->6173 groups_now=435 size=786432`，`integrity=ok`；另保留 7 行 `notif_<群>@chatroom_*`。
+  - 双开：`deleted_rows=18691 rows 25760->7069 groups_now=496 size=892928`，`integrity=ok`；另保留 7 行 `notif_<群>@chatroom_*`。
 - 备份：`/data/local/tmp/backup_wex0_before_staleclean.db`、`/data/local/tmp/backup_wex999_before_staleclean.db`。
+
+---
+
+## 7. 其他机型踩坑（K30P 反馈，2026-12-17）
+
+1. **账号目录过滤**：`MicroMsg/` 下存在 `last_avatar_dir/` 等非 32 位 hex 目录，`ls -td MicroMsg/*/ | head -1` 可能选错，导致拿不到 `HashInfo.db`/`FinderClub_01.db`。必须用正则过滤 32 位十六进制目录（见 4.2 的 `grep -E '/[0-9a-f]{32}/$'`）。
+2. **`notif_` 行不能误删**：存在 `<群>@chatroom_*` 之外的 `notif_<群>@chatroom_*`（群通知设置）行。清理条件里遇到不匹配正则的 TAG 必须 `continue` 跳过，不能因为“不匹配”就删除；否则会误删通知设置。
+3. **rollback journal**：`FKZ_WX_DATA-journal` 可能非空（例如 512 B / 524,288 B）。备份与拉取时要么先停微信让 SQLite 收尾，要么连 `-journal` 一起拷贝并用 sqlite3 打开回放；不要只拷主库直接分析/覆盖。清理前用回放后的 `VACUUM INTO` 做一致性快照最稳。
+4. **kill 后进程可能自拉起**：正式写库前需二次 `kill -9` 并确认 `ps` 中已无 `com.tencent.mm*`，再写库。
+5. **`HashInfo.db` 可能不是最新**：其 mtime 可能落后数周（例如 2026-11-27），未必包含最近新加的群；已并入 `ChatroomMsg`（mtime 较新）、`FinderClub`、`BLACKLIST`。若发现某个现役群丢了专属配置，可用备份回滚。
+6. **全局 `rp_custom_list` 未动**：它是全局配置（加密 VALUE 很长，可能含旧群 ID），本轮清理只处理群级 `@chatroom_*` 行；如需继续瘦身，要单独解密/重加密并验证语义后再处理。

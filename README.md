@@ -25,7 +25,7 @@ python scripts/clean_wex_groups.py --db cur.db --out cur_clean.db \
 2. 在微信锁屏/不在前台时停止微信进程，再 `cat new.db > 原库` 并删除 `-journal`；
 3. 重新拉起微信 push/main 进程并回读关键开关。
 
-详细步骤、命令和风险说明见文档。
+详细步骤、命令和风险说明见文档；其他机型实测坑（账号目录过滤、notif_ 行保留、journal 回放等）见文档第 7 节。
 
 ## 注意
 

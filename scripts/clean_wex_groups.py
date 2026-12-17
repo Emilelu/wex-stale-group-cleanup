@@ -82,7 +82,10 @@ def main():
         ids = []
         for rid, tag in rows:
             m = re.match(r'^([^_]+@chatroom)_', tag)
-            if not m or m.group(1) not in keep:
+            if not m:
+                # e.g. notif_<chatroom>@chatroom_* notification settings: keep
+                continue
+            if m.group(1) not in keep:
                 ids.append((rid,))
         before = cur.execute('select count(*) from DATA').fetchone()[0]
         cur.executemany('delete from DATA where _ID=?', ids)
